@@ -800,7 +800,7 @@
 
         <div class="card" style="margin-bottom:16px">
           <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-            <input class="form-input" id="kbSearch" placeholder="🔍 Search title, tags, or content across all categories…" style="flex:1;min-width:220px" oninput="renderKBList()">
+            <input class="form-input" id="kbSearch" placeholder="🔍 Search anything — e.g. refund, SRP, X35, Family 59, validity…" style="flex:1;min-width:220px" oninput="_kbSearchDebounce()">
             <button class="btn btn-ghost btn-sm" onclick="document.getElementById('kbSearch').value='';renderKBList()">✕ Clear</button>
           </div>
         </div>
@@ -7346,12 +7346,28 @@ function renderKBList() {
   // Searching always shows a flat, cross-category result list — easiest way
   // to find something without knowing which folder it's filed under.
   if (q) {
-    const results = _kbArticles.filter(a => {
-      const hay = (a.title + ' ' + (a.tags||'') + ' ' + (a.content||'') + ' ' + (a.category||'')).toLowerCase();
-      return hay.includes(q);
+    // Every word must appear somewhere (title, tags, category or content).
+    // Results are ranked: title hits > tag hits > category > content hits,
+    // then newest first — so the best match is always at the top.
+    const terms = _kbTerms(q);
+    const scored = [];
+    _kbArticles.forEach(a => {
+      const title = (a.title || '').toLowerCase();
+      const tags = String(a.tags || '').toLowerCase();
+      const cat = (a.category || '').toLowerCase();
+      const body = _kbPlain(a.content).toLowerCase();
+      let score = 0, ok = true;
+      terms.forEach(t => {
+        const inT = title.includes(t), inG = tags.includes(t), inC = cat.includes(t);
+        const n = body.split(t).length - 1;
+        if (!inT && !inG && !inC && !n) ok = false;
+        score += (inT ? 10 : 0) + (inG ? 6 : 0) + (inC ? 3 : 0) + Math.min(n, 5);
+      });
+      if (ok) scored.push({ a, score });
     });
-    wrap.innerHTML = `<div style="font-size:12px;color:var(--text3);margin-bottom:4px">🔍 ${results.length} result${results.length!==1?'s':''} across all categories</div>`
-      + (results.length ? results.map(_kbArticleCardHtml).join('') : '<div class="card" style="text-align:center;color:var(--text3);padding:30px">No articles match your search.</div>');
+    scored.sort((x, y) => (y.score - x.score) || String(y.a.updated_at || '').localeCompare(String(x.a.updated_at || '')));
+    wrap.innerHTML = `<div style="font-size:12px;color:var(--text3);margin-bottom:4px">🔍 ${scored.length} result${scored.length!==1?'s':''} for “${escapeHtml(q)}” — best match first. Highlighted words show where it matched.</div>`
+      + (scored.length ? scored.map(s => _kbArticleCardHtml(s.a, terms)).join('') : '<div class="card" style="text-align:center;color:var(--text3);padding:30px">No articles match your search. Try fewer or shorter words.</div>');
     return;
   }
 
@@ -7398,22 +7414,81 @@ function renderKBList() {
     + `</div>`;
 }
 
-function _kbArticleCardHtml(a) {
-  const snippet = escapeHtml((a.content || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160));
-  const tags = (a.tags || '').split(',').map(t => t.trim()).filter(Boolean);
-  const updated = a.updated_at ? new Date(a.updated_at).toLocaleDateString('en-MY', { day:'2-digit', month:'short', year:'numeric' }) : '';
+// ---- KB search helpers -------------------------------------------------
+let _kbSearchTimer = null;
+function _kbSearchDebounce() {
+  clearTimeout(_kbSearchTimer);
+  _kbSearchTimer = setTimeout(renderKBList, 150);
+}
+function _kbTerms(q) { return (q || '').toLowerCase().split(/\s+/).filter(Boolean); }
+// Plain-text version of an article body (no tags, no *bold* markers)
+function _kbPlain(c) {
+  return (c || '').replace(/<[^>]*>/g, ' ').replace(/\*([^*\n]+)\*/g, '$1').replace(/\s+/g, ' ').trim();
+}
+// Escape text and wrap any search term in a yellow highlight
+function _kbHl(text, terms) {
+  const t = String(text == null ? '' : text);
+  if (!terms || !terms.length) return escapeHtml(t);
+  const re = new RegExp('(' + terms.map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  return t.split(re).map((p, i) => i % 2
+    ? '<mark style="background:rgba(250,204,21,.45);color:inherit;border-radius:3px;padding:0 2px">' + escapeHtml(p) + '</mark>'
+    : escapeHtml(p)).join('');
+}
+// A short preview that is actually useful: skips "Dear Team," openers and the
+// trailing "Source:" line, and when searching, shows the text AROUND the match.
+function _kbSnippet(content, terms) {
+  let plain = _kbPlain(content)
+    .replace(/\s*Source: Teams Knowledge Center[^]*$/i, '')
+    .replace(/^(dear (all|team|esteemed colleagues)|hi (all|team)|hello( team)?)[,!.:]?\s*/i, '')
+    .trim();
+  const LEN = 200;
+  if (terms && terms.length) {
+    const low = plain.toLowerCase();
+    let idx = -1;
+    terms.forEach(t => { const i = low.indexOf(t); if (i >= 0 && (idx < 0 || i < idx)) idx = i; });
+    if (idx >= 0) {
+      let start = Math.max(0, idx - 70);
+      if (start > 0) { const sp = plain.indexOf(' ', start); if (sp >= 0 && sp < idx) start = sp + 1; }
+      const part = plain.slice(start, start + LEN);
+      return (start > 0 ? '… ' : '') + part + (start + LEN < plain.length ? ' …' : '');
+    }
+  }
+  return plain.slice(0, LEN) + (plain.length > LEN ? ' …' : '');
+}
+
+function _kbArticleCardHtml(a, terms) {
+  terms = Array.isArray(terms) ? terms : [];
+  const snippet = _kbHl(_kbSnippet(a.content, terms), terms);
+  const tags = String(a.tags || '').split(',').map(t => t.trim()).filter(Boolean);
+  const fmt = d => d ? new Date(d).toLocaleDateString('en-MY', { day:'2-digit', month:'short', year:'numeric' }) : '';
+  const updated = fmt(a.updated_at);
   const attCount = _kbAttachmentCounts[a.id] || 0;
+
+  // "Matched in" badges — tells you WHY this result appeared
+  let matchedHtml = '';
+  if (terms.length) {
+    const inTitle = terms.some(t => (a.title || '').toLowerCase().includes(t));
+    const inTags = terms.some(t => String(a.tags || '').toLowerCase().includes(t));
+    const body = _kbPlain(a.content).toLowerCase();
+    const bodyHits = terms.reduce((n, t) => n + (body.split(t).length - 1), 0);
+    const badge = (txt, on) => on ? `<span style="background:rgba(250,204,21,.25);color:var(--text2);font-size:10px;font-weight:600;padding:1px 7px;border-radius:10px;margin-right:4px">${txt}</span>` : '';
+    matchedHtml = `<div style="margin-top:6px"><span style="font-size:10px;color:var(--text3);margin-right:6px">Matched in:</span>`
+      + badge('Title', inTitle) + badge('Tags', inTags) + badge(`Content × ${bodyHits}`, bodyHits > 0) + `</div>`;
+  }
+
   return `<div class="card" style="cursor:pointer" onclick="viewKBArticle('${a.id}')">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
       <div style="flex:1;min-width:0">
         <div style="font-weight:600;font-size:15px;display:flex;align-items:center;gap:6px">
-          ${a.pinned ? '📌' : ''} ${escapeHtml(a.title)} ${attCount ? `<span style="font-size:11px;color:var(--text3);font-weight:400">📎 ${attCount}</span>` : ''}
+          ${a.pinned ? '📌' : ''} <span>${_kbHl(a.title, terms)}</span> ${attCount ? `<span style="font-size:11px;color:var(--text3);font-weight:400">📎 ${attCount}</span>` : ''}
         </div>
         <div style="font-size:12px;color:var(--text3);margin:4px 0 8px">
-          <span style="background:var(--surface3);color:var(--text2);font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px">${escapeHtml(a.category || 'General')}</span>
-          ${tags.map(t => `<span style="background:var(--surface3);color:var(--text3);font-size:11px;padding:2px 8px;border-radius:10px;margin-left:4px">#${escapeHtml(t)}</span>`).join('')}
+          <span style="background:var(--surface3);color:var(--text2);font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px">${_kbHl(a.category || 'General', terms)}</span>
+          ${tags.map(t => `<span style="background:var(--surface3);color:var(--text3);font-size:11px;padding:2px 8px;border-radius:10px;margin-left:4px">#${_kbHl(t, terms)}</span>`).join('')}
+          ${a.created_by ? `<span style="margin-left:8px">by ${escapeHtml(a.created_by)}</span>` : ''}
         </div>
-        <div style="font-size:13px;color:var(--text2)">${snippet}${(a.content||'').length > 160 ? '…' : ''}</div>
+        <div style="font-size:13px;color:var(--text2);line-height:1.45">${snippet}</div>
+        ${matchedHtml}
       </div>
       <div style="font-size:11px;color:var(--text3);white-space:nowrap">Updated ${updated}</div>
     </div>
