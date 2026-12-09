@@ -3289,6 +3289,17 @@ function selectCustomTemplate(tplId) {
   renderCustomEvalForm(tpl);
 }
 
+// Fatal errors for the selected template: custom templates (e.g. Outbound) may carry their own list
+function tplFatalList() {
+  const t = selectedTemplate && selectedTemplate.isCustom ? selectedTemplate.customTpl : null;
+  return (t && t.fatals && t.fatals.length) ? t.fatals : FATALS;
+}
+// Fatal list for a saved evaluation: template-specific fatals are stored with their text inside fatal_answers
+function evalFatalList(fa) {
+  fa = fa || {}; const known = new Set((FATALS||[]).map(f => f.id));
+  const own = Object.keys(fa).filter(k => !known.has(k) && fa[k] && fa[k].q).map(k => ({ id: k, q: fa[k].q }));
+  return own.length ? own : (FATALS || []);
+}
 function renderCustomEvalForm(tpl) {
   const questions = tpl.questions || [];
   const totalWt = questions.reduce((a,q) => a + (q.wt||0), 0);
@@ -3310,7 +3321,7 @@ function renderCustomEvalForm(tpl) {
     <span class="text-sm">#</span><span class="text-sm">Fatal Error</span>
     <span class="text-sm" style="text-align:center">Answer</span>
     <span class="text-sm">Comment</span></div>`;
-  FATALS.forEach((fe, i) => { html += renderFatalRow(fe, i+1); });
+  tplFatalList().forEach((fe, i) => { html += renderFatalRow(fe, i+1); });
   html += `</div>`;
 
   document.getElementById('evalFormContainer').innerHTML = html;
@@ -3637,7 +3648,7 @@ async function saveEval(status) {
     complaint: selectedTemplate?.evalType === 'complaint' ? buildComplaintPayload() : null,
     questions,
     answers: currentAnswers,
-    fatal_answers: currentFatalAnswers,
+    fatal_answers: (selectedTemplate.isCustom && tplFatalList() !== FATALS) ? Object.fromEntries(Object.entries(currentFatalAnswers).map(([k,v]) => [k, { ...v, q: (tplFatalList().find(f => f.id === k)||{}).q }])) : currentFatalAnswers,
     has_fatal: hasFatal,
     score,
     earned_pts: earned,
@@ -3739,7 +3750,7 @@ async function editEvaluation(evalId) {
   // Get all questions from eval
   const questions   = e.questions   || [];
   const answers     = e.answers     || {};
-  const fatals      = FATALS || [];
+  const fatals      = evalFatalList(e.fatal_answers);
   const fatalAns    = e.fatal_answers || {};
   const pm          = getPassingMark();
 
@@ -3877,11 +3888,11 @@ async function saveEditedEval(evalId) {
   // Collect fatal answers
   var newFatalAns = {};
   var hasFatal    = false;
-  (FATALS||[]).forEach(function(f) {
+  evalFatalList(e.fatal_answers).forEach(function(f) {
     var radio = document.querySelector('[name="ef_'+f.id+'"]:checked');
     if (!radio) return;
     if (radio.value === 'Y') hasFatal = true;
-    newFatalAns[f.id] = { val: radio.value };
+    newFatalAns[f.id] = f.q && !(FATALS||[]).some(function(x){return x.id===f.id;}) ? { val: radio.value, q: f.q } : { val: radio.value };
   });
 
   var newScore = hasFatal ? 0 : total > 0 ? Math.round(earned/total*10000)/100 : 0;
@@ -4938,7 +4949,7 @@ async function viewEval(id) {
     </div>`;
   }).join('');
 
-  let fatalHTML = FATALS.map(fe => {
+  let fatalHTML = evalFatalList(fatalAnswers).map(fe => {
     const fa = fatalAnswers[fe.id]||{};
     return `<div style="display:grid;grid-template-columns:22px 1fr 50px;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);align-items:start">
       <span></span>
