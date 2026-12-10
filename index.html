@@ -7447,8 +7447,34 @@ function _kbHl(text, terms) {
 }
 // A short preview that is actually useful: skips "Dear Team," openers and the
 // trailing "Source:" line, and when searching, shows the text AROUND the match.
+// Body of an article without the validity header block / jump-to-section list,
+// so list snippets show real content.
+function _kbBody(c) {
+  c = String(c || '');
+  const i = c.indexOf('──────────\n');
+  if (i >= 0 && i < 3000) c = c.slice(i + 11);
+  return c.replace(/\*📑 Jump to a section\*[^]*?\n\n/, '');
+}
+// Status chip from the "Period / validity" line of the article header.
+function _kbStatusChips(content) {
+  const c = String(content || '');
+  const m = c.match(/Period \/ validity:\*\s*\*?([^\n]*)/);
+  const t = m ? m[1] : '';
+  const chip = (txt, bg, fg) => `<span style="background:${bg};color:${fg};font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;margin-left:6px;white-space:nowrap">${txt}</span>`;
+  let out = '';
+  if (t.startsWith('⛔')) out = chip('⛔ Ended', 'rgba(239,68,68,.18)', '#ef4444');
+  else if (t.startsWith('⚠')) out = chip('⚠ Check — may have ended', 'rgba(245,158,11,.2)', '#d97706');
+  else if (t.startsWith('⏳')) out = chip('⏳ Upcoming', 'rgba(59,130,246,.18)', '#3b82f6');
+  else if (t.startsWith('🕓')) out = chip('🕓 Legacy / past', 'rgba(148,163,184,.25)', '#64748b');
+  else if (t.startsWith('❓')) out = chip('❓ Validity not stated', 'rgba(168,85,247,.18)', '#9333ea');
+  else if (t.startsWith('✅')) out = chip('✅ Current', 'rgba(34,197,94,.18)', '#16a34a');
+  else if (t.startsWith('ℹ') || /^Ongoing/.test(t)) out = chip('Ongoing', 'rgba(20,184,166,.18)', '#0d9488');
+  if (/Page last updated: not stated/.test(c)) out += chip('Date unknown', 'rgba(148,163,184,.25)', '#64748b');
+  return out;
+}
+
 function _kbSnippet(content, terms) {
-  let plain = _kbPlain(content)
+  let plain = _kbPlain(_kbBody(content))
     .replace(/\s*Source: Teams Knowledge Center[^]*$/i, '')
     .replace(/^(dear (all|team|esteemed colleagues)|hi (all|team)|hello( team)?)[,!.:]?\s*/i, '')
     .trim();
@@ -7495,7 +7521,8 @@ function _kbArticleCardHtml(a, terms) {
         </div>
         <div style="font-size:12px;color:var(--text3);margin:4px 0 8px">
           <span style="background:var(--surface3);color:var(--text2);font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px">${_kbHl(a.category || 'General', terms)}</span>
-          ${tags.map(t => `<span style="background:var(--surface3);color:var(--text3);font-size:11px;padding:2px 8px;border-radius:10px;margin-left:4px">#${_kbHl(t, terms)}</span>`).join('')}
+          ${_kbStatusChips(a.content)}
+          ${tags.slice(0, 6).map(t => `<span style="background:var(--surface3);color:var(--text3);font-size:11px;padding:2px 8px;border-radius:10px;margin-left:4px">#${_kbHl(t, terms)}</span>`).join('')}${tags.length > 6 ? `<span style="font-size:11px;color:var(--text3);margin-left:4px">+${tags.length - 6}</span>` : ''}
           ${a.created_by ? `<span style="margin-left:8px">by ${escapeHtml(a.created_by)}</span>` : ''}
         </div>
         <div style="font-size:13px;color:var(--text2);line-height:1.45">${snippet}</div>
@@ -7523,7 +7550,7 @@ async function viewKBArticle(id) {
   document.getElementById('kbViewTitle').textContent = (a.pinned ? '📌 ' : '') + a.title;
   const tags = (a.tags || '').split(',').map(t => t.trim()).filter(Boolean);
   document.getElementById('kbViewMeta').innerHTML =
-    `<span style="background:var(--surface3);color:var(--text2);font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px">${escapeHtml(a.category || 'General')}</span> ${tags.map(t => `<span style="background:var(--surface3);color:var(--text3);font-size:11px;padding:2px 8px;border-radius:10px;margin-left:4px">#${escapeHtml(t)}</span>`).join('')}` +
+    `<span style="background:var(--surface3);color:var(--text2);font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px">${escapeHtml(a.category || 'General')}</span> ${_kbStatusChips(a.content)} ${tags.slice(0, 12).map(t => `<span style="background:var(--surface3);color:var(--text3);font-size:11px;padding:2px 8px;border-radius:10px;margin-left:4px">#${escapeHtml(t)}</span>`).join('')}` +
     `<div style="margin-top:6px">By ${escapeHtml(a.created_by || 'Unknown')} · Updated ${a.updated_at ? new Date(a.updated_at).toLocaleString('en-MY') : ''}</div>`;
   // Content intentionally allows some HTML formatting (bold, lists, etc.),
   // so it goes through sanitizeHtml (strips scripts/handlers/dangerous
