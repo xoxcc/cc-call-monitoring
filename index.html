@@ -802,7 +802,9 @@
           <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
             <input class="form-input" id="kbSearch" placeholder="🔍 Search anything — e.g. refund, SRP, X35, Family 59, validity…" style="flex:1;min-width:220px" oninput="_kbSearchDebounce()">
             <button class="btn btn-ghost btn-sm" onclick="document.getElementById('kbSearch').value='';renderKBList()">✕ Clear</button>
+            <button class="btn btn-primary btn-sm" onclick="kbAskClaude()" title="Type your question in the box, then click. Opens claude.ai with the best-matching articles so Claude answers from them.">🤖 Ask Claude</button>
           </div>
+          <div style="font-size:11px;color:var(--text3);margin-top:8px">🤖 <b>Ask Claude</b>: type a full question above, then click the button. It copies the best-matching articles + your question, and opens claude.ai in a new tab — press <b>Ctrl+V</b> then Enter. You need your own free <a href="https://claude.ai" target="_blank" rel="noopener" style="color:var(--accent,#3b82f6)">claude.ai</a> account (sign up first if you don't have one).</div>
         </div>
 
         <div id="kbListWrap" style="display:flex;flex-direction:column;gap:10px"></div>
@@ -7434,6 +7436,63 @@ let _kbSearchTimer = null;
 function _kbSearchDebounce() {
   clearTimeout(_kbSearchTimer);
   _kbSearchTimer = setTimeout(renderKBList, 150);
+}
+// ── Ask Claude (uses the person's OWN claude.ai account) ──────────────────
+// Finds the best-matching KB articles for a natural-language question, builds
+// one prompt (instructions + articles + question), copies it to the clipboard
+// and opens claude.ai. No API key and nothing is sent from this app.
+const _KB_ASK_STOP = new Set(('a an and are as at be by can could do does for from how i if in is it its me my of on or our should so '
+  + 'that the their them then there they this to was we what when where which who why will with you your please customer customers '
+  + 'can\'t cannot got get has have had not no yes any about').split(/\s+/));
+function _kbAskPlain(c) {
+  return String(c || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr|h\d)>/gi, '\n').replace(/<[^>]*>/g, ' ')
+    .replace(/\*([^*\n]+)\*/g, '$1').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+function kbAskClaude() {
+  const q = (document.getElementById('kbSearch')?.value || '').trim();
+  if (q.length < 4) { showToast('Type your question first', 'Write the full question in the search box, then click Ask Claude.', 'error'); return; }
+  const terms = [...new Set(q.toLowerCase().replace(/[^\p{L}\p{N}\s'-]/gu, ' ').split(/\s+/)
+    .filter(t => t.length > 1 && !_KB_ASK_STOP.has(t)))];
+  const scored = [];
+  _kbArticles.forEach(a => {
+    const title = (a.title || '').toLowerCase(), tags = String(a.tags || '').toLowerCase();
+    const cat = (a.category || '').toLowerCase(), body = _kbAskPlain(a.content).toLowerCase();
+    let score = 0;
+    terms.forEach(t => {
+      if (title.includes(t)) score += 10;
+      if (tags.includes(t)) score += 6;
+      if (cat.includes(t)) score += 3;
+      score += Math.min(body.split(t).length - 1, 5);
+    });
+    if (score > 0) scored.push({ a, score });
+  });
+  scored.sort((x, y) => (y.score - x.score) || String(y.a.updated_at || '').localeCompare(String(x.a.updated_at || '')));
+  const picked = []; let used = 0; const BUDGET = 14000;
+  for (const { a } of scored) {
+    if (picked.length >= 5) break;
+    let text = _kbAskPlain(a.content);
+    const room = BUDGET - used;
+    if (room < 800) break;
+    if (text.length > room) text = text.slice(0, room) + ' …[article cut short]';
+    picked.push({ a, text }); used += text.length;
+  }
+  if (!picked.length) { showToast('No matching articles', 'Nothing in the Knowledge Base matches those words. Try different keywords.', 'error'); return; }
+  const arts = picked.map((p, i) => `=== ARTICLE ${i + 1}: ${p.a.title} (category: ${p.a.category || 'General'}; updated ${String(p.a.updated_at || '').slice(0, 10)}) ===\n${p.text}`).join('\n\n');
+  const prompt = 'You are helping a call centre agent at XOX Mobile (Malaysia). Answer the question using ONLY the Knowledge Base articles below. '
+    + 'Name the article title(s) you used. If an article says it is ended, expired or superseded, say so. '
+    + 'If the answer is not in the articles, say clearly that the Knowledge Base does not cover it and do not guess — advise the agent to ask their Team Leader. '
+    + 'Keep the answer short and practical.\n\nQUESTION: ' + q + '\n\nKNOWLEDGE BASE ARTICLES:\n\n' + arts;
+  window.open('https://claude.ai/new', '_blank', 'noopener');
+  const done = () => showToast('Copied — now paste in Claude', 'Press Ctrl+V then Enter in the claude.ai tab. Articles used: ' + picked.map(p => p.a.title).join(' · '), 'success');
+  const fail = () => {
+    try {
+      const ta = document.createElement('textarea'); ta.value = prompt; ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); document.body.removeChild(ta);
+      if (ok) { done(); return; }
+    } catch (e) {}
+    showToast('Could not copy automatically', 'Your browser blocked copying. Ask your Team Leader to check browser clipboard permissions.', 'error');
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(prompt).then(done, fail); else fail();
 }
 function _kbTerms(q) { return (q || '').toLowerCase().split(/\s+/).filter(Boolean); }
 // Plain-text version of an article body (no tags, no *bold* markers)
